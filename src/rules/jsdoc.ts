@@ -223,6 +223,66 @@ const jsdocRule: Omit<
           );
         }
       },
+      ImportNamespaceSpecifier(node) {
+        const sourceFilename = context.filename;
+        if (!sourceFilename) {
+          return;
+        }
+
+        if (parserServices.program == null) {
+          context.report({
+            node,
+            messageId: "no-program",
+          });
+          return;
+        }
+
+        const checker = parserServices.program.getTypeChecker();
+
+        if (parserServices.esTreeNodeToTSNodeMap == null) {
+          throw new Error(
+            "This rule requires the parser to provide the esTreeNodeToTSNodeMap in parserServices",
+          );
+        }
+
+        const tsNode = parserServices.esTreeNodeToTSNodeMap.get(node);
+        const moduleSpecifier = tsNode.parent.parent.moduleSpecifier;
+        if (!isStringLiteral(moduleSpecifier)) {
+          return;
+        }
+        const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
+        if (!moduleSymbol) {
+          return;
+        }
+
+        // `import * as ns from "..."` does not name the imported exports,
+        // so check each `ns.member` access instead.
+        for (const variable of sourceCode.getDeclaredVariables(node)) {
+          for (const reference of variable.references) {
+            const member = getNamespaceMember(reference.identifier);
+            if (!member) {
+              continue;
+            }
+            // Look the member up in the module's exports (rather than
+            // resolving the access) so that JSDoc on re-exports is respected.
+            const exsy = checker.tryGetMemberInModuleExports(
+              member.name,
+              moduleSymbol,
+            );
+            if (exsy) {
+              checkExportedSymbol(
+                context,
+                packageOptions,
+                parserServices.program,
+                member,
+                tsNode,
+                moduleSpecifier.text,
+                exsy,
+              );
+            }
+          }
+        }
+      },
       ExportSpecifier(node) {
         const sourceFilename = context.filename;
         if (!sourceFilename) {
@@ -308,6 +368,32 @@ function checkSymbol(
   if (!exsy) {
     return;
   }
+  checkExportedSymbol(
+    context,
+    packageOptions,
+    program,
+    originalNode,
+    tsNode,
+    moduleSpecifier,
+    exsy,
+    reexport,
+  );
+}
+
+/**
+ * Checks an exported symbol of the imported module and reports it if it
+ * cannot be imported from the current file.
+ */
+function checkExportedSymbol(
+  context: Readonly<TSESLint.RuleContext<MessageId, unknown[]>>,
+  packageOptions: PackageOptions,
+  program: Program,
+  originalNode: TSESTree.Node,
+  tsNode: Node,
+  moduleSpecifier: string,
+  exsy: Symbol,
+  reexport = false,
+) {
   const checkResult = checkSymbolImportability(
     packageOptions,
     program,
@@ -337,4 +423,26 @@ function checkSymbol(
       break;
     }
   }
+}
+
+/**
+ * Returns the accessed member of a namespace import reference
+ * (`ns.member` or the type `ns.Member`), if any.
+ */
+function getNamespaceMember(
+  identifier: TSESTree.Identifier | TSESTree.JSXIdentifier,
+): TSESTree.Identifier | undefined {
+  const parent = identifier.parent;
+  if (
+    parent?.type === "MemberExpression" &&
+    parent.object === identifier &&
+    !parent.computed &&
+    parent.property.type === "Identifier"
+  ) {
+    return parent.property;
+  }
+  if (parent?.type === "TSQualifiedName" && parent.left === identifier) {
+    return parent.right;
+  }
+  return undefined;
 }
