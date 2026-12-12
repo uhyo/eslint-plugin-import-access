@@ -54,7 +54,7 @@ class FlatESLintTester implements ESLintTester {
       this.#linter.verify(
         code,
         {
-          files: ["**/*.ts"],
+          files: ["**/*.ts", "**/*.tsx"],
           languageOptions: {
             parser,
             parserOptions: {

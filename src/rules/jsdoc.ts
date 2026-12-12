@@ -259,26 +259,24 @@ const jsdocRule: Omit<
         // so check each `ns.member` access instead.
         for (const variable of sourceCode.getDeclaredVariables(node)) {
           for (const reference of variable.references) {
-            const member = getNamespaceMember(reference.identifier);
-            if (!member) {
-              continue;
-            }
-            // Look the member up in the module's exports (rather than
-            // resolving the access) so that JSDoc on re-exports is respected.
-            const exsy = checker.tryGetMemberInModuleExports(
-              member.name,
-              moduleSymbol,
-            );
-            if (exsy) {
-              checkExportedSymbol(
-                context,
-                packageOptions,
-                parserServices.program,
-                member,
-                tsNode,
-                moduleSpecifier.text,
-                exsy,
+            for (const member of getNamespaceMembers(reference.identifier)) {
+              // Look the member up in the module's exports (rather than
+              // resolving the access) so that JSDoc on re-exports is respected.
+              const exsy = checker.tryGetMemberInModuleExports(
+                member.name,
+                moduleSymbol,
               );
+              if (exsy) {
+                checkExportedSymbol(
+                  context,
+                  packageOptions,
+                  parserServices.program,
+                  member.node,
+                  tsNode,
+                  moduleSpecifier.text,
+                  exsy,
+                );
+              }
             }
           }
         }
@@ -425,24 +423,109 @@ function checkExportedSymbol(
   }
 }
 
+type NamespaceMember = {
+  /**
+   * Node to report on.
+   */
+  node: TSESTree.Node;
+  /**
+   * Name of the accessed export.
+   */
+  name: string;
+};
+
 /**
- * Returns the accessed member of a namespace import reference
- * (`ns.member` or the type `ns.Member`), if any.
+ * Returns the members of a namespace import that a reference accesses:
+ *
+ * - `ns.member`, `ns["member"]`, `ns!.member`, `(ns as T).member`
+ * - the type `ns.Member`
+ * - `<ns.Member />`
+ * - `const { member } = ns` and `({ member } = ns)`
  */
-function getNamespaceMember(
+function getNamespaceMembers(
   identifier: TSESTree.Identifier | TSESTree.JSXIdentifier,
-): TSESTree.Identifier | undefined {
+): NamespaceMember[] {
   const parent = identifier.parent;
-  if (
-    parent?.type === "MemberExpression" &&
-    parent.object === identifier &&
-    !parent.computed &&
-    parent.property.type === "Identifier"
-  ) {
-    return parent.property;
-  }
   if (parent?.type === "TSQualifiedName" && parent.left === identifier) {
-    return parent.right;
+    return [{ node: parent.right, name: parent.right.name }];
+  }
+  if (parent?.type === "JSXMemberExpression" && parent.object === identifier) {
+    return [{ node: parent.property, name: parent.property.name }];
+  }
+
+  // Look through `ns!`, `ns as T` and `ns satisfies T`.
+  let expression: TSESTree.Node = identifier;
+  while (
+    (expression.parent?.type === "TSNonNullExpression" ||
+      expression.parent?.type === "TSAsExpression" ||
+      expression.parent?.type === "TSSatisfiesExpression") &&
+    expression.parent.expression === expression
+  ) {
+    expression = expression.parent;
+  }
+  const container = expression.parent;
+
+  if (
+    container?.type === "MemberExpression" &&
+    container.object === expression
+  ) {
+    const name = getStaticKeyName(container.property, container.computed);
+    return name === undefined ? [] : [{ node: container.property, name }];
+  }
+  if (
+    container?.type === "VariableDeclarator" &&
+    container.init === expression &&
+    container.id.type === "ObjectPattern"
+  ) {
+    return getObjectPatternMembers(container.id);
+  }
+  if (
+    container?.type === "AssignmentExpression" &&
+    container.right === expression &&
+    container.left.type === "ObjectPattern"
+  ) {
+    return getObjectPatternMembers(container.left);
+  }
+  return [];
+}
+
+function getObjectPatternMembers(
+  pattern: TSESTree.ObjectPattern,
+): NamespaceMember[] {
+  const result: NamespaceMember[] = [];
+  for (const property of pattern.properties) {
+    if (property.type !== "Property") {
+      // TODO: a rest element (`...rest`) takes every remaining export.
+      continue;
+    }
+    const name = getStaticKeyName(property.key, property.computed);
+    if (name !== undefined) {
+      result.push({ node: property.key, name });
+    }
+  }
+  return result;
+}
+
+/**
+ * Returns the name of a property key that is known statically
+ * (`member` or `["member"]`).
+ */
+function getStaticKeyName(
+  key: TSESTree.Node,
+  computed: boolean,
+): string | undefined {
+  if (!computed && key.type === "Identifier") {
+    return key.name;
+  }
+  if (key.type === "Literal" && typeof key.value === "string") {
+    return key.value;
+  }
+  if (
+    key.type === "TemplateLiteral" &&
+    key.expressions.length === 0 &&
+    key.quasis.length === 1
+  ) {
+    return key.quasis[0].value.cooked ?? undefined;
   }
   return undefined;
 }
