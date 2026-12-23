@@ -108,4 +108,115 @@ describe("export * from", () => {
       ]
     `);
   });
+  it("Does not let a @public `export *` re-export what the re-exporting file cannot import", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useLaunder.ts",
+    );
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 12,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a package-private export 'pk'",
+          "messageId": "package",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+        Object {
+          "column": 14,
+          "endColumn": 16,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a private export 'pv'",
+          "messageId": "private",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
+  it("Skips an `export *` in a file matched by excludeSourcePatterns", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useGen.ts",
+      {
+        jsdoc: {
+          excludeSourcePatterns: ["src/export-star/gen/index.ts"],
+        },
+      },
+    );
+    expect(result).toEqual([]);
+  });
+  it("Applies an `export *` tag when only the re-exported file is excluded", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useExcluded.ts",
+      {
+        jsdoc: {
+          excludeSourcePatterns: ["src/export-star/excluded/client.ts"],
+        },
+      },
+    );
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 26,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a private export 'excludedFunction'",
+          "messageId": "private",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
+  it("Applies an `export *` tag on a re-export from a package", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useExternal.ts",
+    );
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 13,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a private export 'foo'",
+          "messageId": "private",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
+  it("Prefers a tagged `export *` in the imported module over one further down", async () => {
+    const result = await tester.lintFile("src/export-star/component/useTwo.ts");
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 21,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a private export 'twoFunction'",
+          "messageId": "private",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
+  it("Applies an `export *` tag to an interface augmented through the re-exporting module", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useAug.ts",
+      {
+        jsdoc: {
+          defaultImportability: "package",
+        },
+      },
+    );
+    expect(result).toEqual([]);
+  });
 });

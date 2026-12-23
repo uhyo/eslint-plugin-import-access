@@ -3,15 +3,18 @@ import path from "path";
 import {
   ExportDeclaration,
   Program,
+  StringLiteral,
   Symbol,
   TypeChecker,
   isExportDeclaration,
   isSourceFile,
+  isStringLiteral,
 } from "typescript";
 import { assertNever } from "../utils/assertNever";
 import { concatArrays } from "../utils/concatArrays";
 import { findExportedDeclaration } from "../utils/findExportableDeclaration";
 import {
+  JSDocAccess,
   findAccessOfJsDocs,
   getAccessOfJsDocs,
 } from "../utils/getAccessOfJsDocs";
@@ -36,6 +39,26 @@ export function checkSymbolImportability(
    */
   moduleSymbol?: Symbol,
 ): CheckSymbolResult {
+  return checkImportability(
+    packageOptions,
+    program,
+    importerFilename,
+    moduleSpecifier,
+    exportedSymbol,
+    moduleSymbol,
+    new Set(),
+  );
+}
+
+function checkImportability(
+  packageOptions: PackageOptions,
+  program: Program,
+  importerFilename: string,
+  moduleSpecifier: string,
+  exportedSymbol: Symbol,
+  moduleSymbol: Symbol | undefined,
+  visitedModules: Set<Symbol>,
+): CheckSymbolResult {
   const rawDecl = exportedSymbol.declarations?.[0];
   if (!rawDecl) {
     return;
@@ -45,8 +68,23 @@ export function checkSymbolImportability(
     return;
   }
 
+  // `export * from` does not create export symbols of its own, so its JSDoc
+  // is looked up separately. Like JSDoc on `export { ... } from`, it takes
+  // precedence over the JSDoc of the exported declaration, and the checks
+  // below then apply to the re-exporting file.
+  const exportStar =
+    moduleSymbol &&
+    findExportStarWithAccess(
+      packageOptions,
+      program,
+      moduleSymbol,
+      exportedSymbol,
+      visitedModules,
+    );
+  const accessDecl = exportStar?.declaration ?? decl;
+
   // Get the actual file name of the exported declaration
-  const exporterFilename = decl.getSourceFile().fileName;
+  const exporterFilename = accessDecl.getSourceFile().fileName;
 
   // Check if moduleSpecifier or exporter file path matches any of the excludeSourcePatterns
   if (packageOptions.excludeSourcePatterns?.length) {
@@ -65,7 +103,7 @@ export function checkSymbolImportability(
   }
 
   // If declaration is from external module, treat as importable
-  if (program.isSourceFileFromExternalLibrary(decl.getSourceFile())) {
+  if (program.isSourceFileFromExternalLibrary(accessDecl.getSourceFile())) {
     return;
   }
 
@@ -89,14 +127,6 @@ export function checkSymbolImportability(
   }
 
   const checker = program.getTypeChecker();
-
-  // `export * from` does not create export symbols of its own, so its JSDoc
-  // is looked up separately. Like JSDoc on `export { ... } from`, it takes
-  // precedence over the JSDoc of the exported declaration.
-  const exportStar =
-    moduleSymbol &&
-    findExportStarWithAccess(checker, moduleSymbol, exportedSymbol);
-  const accessDecl = exportStar?.declaration ?? decl;
 
   // found an export declaration
   const jsDocs = concatArrays<Tag>(
@@ -147,18 +177,24 @@ export function checkSymbolImportability(
 /**
  * Finds the `export * from` declaration through which `moduleSymbol` exports
  * `exportedSymbol` and whose JSDoc has an access tag.
- * When `export *` declarations are chained, the one closest to the module wins.
+ *
+ * A tag on an `export *` in `moduleSymbol` itself wins over tags further down
+ * the chain; among several in the same module, the most restrictive one wins.
+ * The tag is only honoured if the re-exporting file could itself import the
+ * symbol through that `export *`, so that it cannot make a restricted export
+ * importable.
  */
 function findExportStarWithAccess(
-  checker: TypeChecker,
+  packageOptions: PackageOptions,
+  program: Program,
   moduleSymbol: Symbol,
   exportedSymbol: Symbol,
-  visited = new Set<Symbol>(),
+  visitedModules: Set<Symbol>,
 ): { declaration: ExportDeclaration; tags: Tag[] } | undefined {
-  if (visited.has(moduleSymbol)) {
+  if (visitedModules.has(moduleSymbol)) {
     return;
   }
-  visited.add(moduleSymbol);
+  visitedModules.add(moduleSymbol);
   const sourceFile = moduleSymbol.valueDeclaration;
   if (
     !sourceFile ||
@@ -168,11 +204,19 @@ function findExportStarWithAccess(
   ) {
     return;
   }
+  const checker = program.getTypeChecker();
+
+  const exportStars: {
+    declaration: ExportDeclaration;
+    moduleSpecifier: StringLiteral;
+    starModuleSymbol: Symbol;
+  }[] = [];
   for (const statement of sourceFile.statements) {
     if (
       !isExportDeclaration(statement) ||
       statement.exportClause ||
-      !statement.moduleSpecifier
+      !statement.moduleSpecifier ||
+      !isStringLiteral(statement.moduleSpecifier)
     ) {
       continue;
     }
@@ -180,26 +224,98 @@ function findExportStarWithAccess(
       statement.moduleSpecifier,
     );
     if (
-      !starModuleSymbol ||
-      !checker.getExportsOfModule(starModuleSymbol).includes(exportedSymbol)
+      starModuleSymbol &&
+      isExportedFrom(checker, starModuleSymbol, exportedSymbol)
     ) {
-      continue;
+      exportStars.push({
+        declaration: statement,
+        moduleSpecifier: statement.moduleSpecifier,
+        starModuleSymbol,
+      });
     }
-    const tags = getJSDocTags(statement);
-    if (tags && findAccessOfJsDocs(tags) !== undefined) {
-      return { declaration: statement, tags };
+  }
+
+  let tagged:
+    | {
+        declaration: ExportDeclaration;
+        moduleSpecifier: StringLiteral;
+        starModuleSymbol: Symbol;
+        tags: Tag[];
+        access: JSDocAccess;
+      }
+    | undefined;
+  for (const exportStar of exportStars) {
+    const tags = getJSDocTags(exportStar.declaration);
+    const access = tags && findAccessOfJsDocs(tags);
+    if (
+      tags &&
+      access &&
+      (!tagged || restrictiveness[access] > restrictiveness[tagged.access])
+    ) {
+      tagged = { ...exportStar, tags, access };
     }
-    const inner = findExportStarWithAccess(
-      checker,
-      starModuleSymbol,
+  }
+  if (tagged) {
+    const reexportResult = checkImportability(
+      packageOptions,
+      program,
+      sourceFile.fileName,
+      tagged.moduleSpecifier.text,
       exportedSymbol,
-      visited,
+      tagged.starModuleSymbol,
+      visitedModules,
+    );
+    if (reexportResult !== undefined) {
+      // The re-exporting file may not import it, so its tag does not apply.
+      return;
+    }
+    return { declaration: tagged.declaration, tags: tagged.tags };
+  }
+
+  for (const exportStar of exportStars) {
+    const inner = findExportStarWithAccess(
+      packageOptions,
+      program,
+      exportStar.starModuleSymbol,
+      exportedSymbol,
+      visitedModules,
     );
     if (inner) {
       return inner;
     }
   }
   return;
+}
+
+const restrictiveness: Record<JSDocAccess, number> = {
+  public: 0,
+  package: 1,
+  private: 2,
+};
+
+/**
+ * Checks whether `moduleSymbol` exports `exportedSymbol`. Symbols are matched
+ * by name and a shared declaration rather than by identity, because a module
+ * augmentation gives the importer a merged symbol.
+ */
+function isExportedFrom(
+  checker: TypeChecker,
+  moduleSymbol: Symbol,
+  exportedSymbol: Symbol,
+): boolean {
+  const member = checker.tryGetMemberInModuleExports(
+    exportedSymbol.name,
+    moduleSymbol,
+  );
+  if (!member) {
+    return false;
+  }
+  return (
+    member === exportedSymbol ||
+    !!member.declarations?.some((declaration) =>
+      exportedSymbol.declarations?.includes(declaration),
+    )
+  );
 }
 
 const possibleSubpathImportFromPackage =
