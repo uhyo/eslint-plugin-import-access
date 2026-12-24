@@ -9,6 +9,15 @@ export function getAccessOfJsDocs(
   tags: readonly Tag[],
   defaultImportability: JSDocAccess,
 ): JSDocAccess {
+  return findAccessOfJsDocs(tags) ?? defaultImportability;
+}
+
+/**
+ * Get access for given JSDoc, or undefined if it has no access tag.
+ */
+export function findAccessOfJsDocs(
+  tags: readonly Tag[],
+): JSDocAccess | undefined {
   for (const tag of tags) {
     const tagName = tag.name;
     if (tagName === "package") {
@@ -40,5 +49,5 @@ export function getAccessOfJsDocs(
       }
     }
   }
-  return defaultImportability;
+  return undefined;
 }

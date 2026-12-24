@@ -1,5 +1,11 @@
 import { TSESLint, TSESTree } from "@typescript-eslint/utils";
-import { Node, Program, Symbol, isStringLiteral } from "typescript";
+import {
+  Node,
+  Program,
+  StringLiteral,
+  Symbol,
+  isStringLiteral,
+} from "typescript";
 import { checkSymbolImportability } from "../core/checkSymbolmportability";
 import { PackageOptions } from "../utils/isInPackage";
 
@@ -173,7 +179,7 @@ const jsdocRule: Omit<
             parserServices.program,
             node,
             tsNode,
-            moduleSpecifier.text,
+            moduleSpecifier,
             symbol,
           );
         }
@@ -218,7 +224,7 @@ const jsdocRule: Omit<
             parserServices.program,
             node,
             tsNode,
-            moduleSpecifier.text,
+            moduleSpecifier,
             symbol,
           );
         }
@@ -273,7 +279,7 @@ const jsdocRule: Omit<
                   parserServices.program,
                   member.node,
                   tsNode,
-                  moduleSpecifier.text,
+                  moduleSpecifier,
                   exsy,
                 );
               }
@@ -318,7 +324,7 @@ const jsdocRule: Omit<
             parserServices.program,
             node,
             tsNode,
-            moduleSpecifier.text,
+            moduleSpecifier,
             symbol,
             true,
           );
@@ -357,7 +363,7 @@ function checkSymbol(
   program: Program,
   originalNode: TSESTree.Node,
   tsNode: Node,
-  moduleSpecifier: string,
+  moduleSpecifier: StringLiteral,
   symbol: Symbol,
   reexport = false,
 ) {
@@ -388,7 +394,7 @@ function checkExportedSymbol(
   program: Program,
   originalNode: TSESTree.Node,
   tsNode: Node,
-  moduleSpecifier: string,
+  moduleSpecifier: StringLiteral,
   exsy: Symbol,
   reexport = false,
 ) {
@@ -396,8 +402,9 @@ function checkExportedSymbol(
     packageOptions,
     program,
     tsNode.getSourceFile().fileName,
-    moduleSpecifier,
+    moduleSpecifier.text,
     exsy,
+    program.getTypeChecker().getSymbolAtLocation(moduleSpecifier),
   );
   switch (checkResult) {
     case "package": {
