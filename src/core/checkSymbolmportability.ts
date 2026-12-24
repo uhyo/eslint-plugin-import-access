@@ -182,7 +182,7 @@ function checkImportability(
  * the chain; among several in the same module, the most restrictive one wins.
  * The tag is only honoured if the re-exporting file could itself import the
  * symbol through that `export *`, so that it cannot make a restricted export
- * importable.
+ * importable; otherwise tags further down the chain are used.
  */
 function findExportStarWithAccess(
   packageOptions: PackageOptions,
@@ -263,13 +263,13 @@ function findExportStarWithAccess(
       tagged.moduleSpecifier.text,
       exportedSymbol,
       tagged.starModuleSymbol,
-      visitedModules,
+      new Set(visitedModules),
     );
-    if (reexportResult !== undefined) {
-      // The re-exporting file may not import it, so its tag does not apply.
-      return;
+    if (reexportResult === undefined) {
+      return { declaration: tagged.declaration, tags: tagged.tags };
     }
-    return { declaration: tagged.declaration, tags: tagged.tags };
+    // The re-exporting file may not import it, so its tag does not apply.
+    // Keep looking for tags further down the chain.
   }
 
   for (const exportStar of exportStars) {

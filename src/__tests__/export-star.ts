@@ -219,4 +219,42 @@ describe("export * from", () => {
     );
     expect(result).toEqual([]);
   });
+  it("Keeps a tag further down the chain when a @public `export *` tag does not apply", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useOuter.ts",
+    );
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 11,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a package-private export 'c'",
+          "messageId": "package",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
+  it("Keeps a tag further down the chain when a @private `export *` tag does not apply", async () => {
+    const result = await tester.lintFile(
+      "src/export-star/component/useOuterPrivate.ts",
+    );
+    expect(result).toMatchInlineSnapshot(`
+      Array [
+        Object {
+          "column": 10,
+          "endColumn": 11,
+          "endLine": 1,
+          "line": 1,
+          "message": "Cannot import a package-private export 'c'",
+          "messageId": "package",
+          "ruleId": "import-access/jsdoc",
+          "severity": 2,
+        },
+      ]
+    `);
+  });
 });
